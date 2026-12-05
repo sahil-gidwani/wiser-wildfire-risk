@@ -1,0 +1,541 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath}
+\usepackage{iftex}
+\usepackage{newtxmath}
+\ifXeTeX
+  \usepackage[no-math]{fontspec}
+  \setmainfont{texgyretermes}[Extension=.otf, UprightFont=*-regular,
+    BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic]
+  \setsansfont{texgyreheros}[Extension=.otf, UprightFont=*-regular,
+    BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic]
+  \setmonofont{texgyrecursor}[Extension=.otf, UprightFont=*-regular,
+    BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic]
+\else
+  \usepackage{newtxtext}
+\fi
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\alphapop}{\alpha_{\mathrm{pop}}}
+\newcommand{\neff}{n_{\mathrm{eff}}}
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+
+\title{WISER: Risk-Controlled Next-Day Wildfire Maps\\ with Exposure-Aware Conformal Calibration}
+
+\author{\IEEEauthorblockN{Jaiwin Mehta}
+\IEEEauthorblockA{\textit{Texas A\&M University}\\
+College Station, TX, USA}
+\and
+\IEEEauthorblockN{Nikita Goswami}
+\IEEEauthorblockA{\textit{Texas A\&M University}\\
+College Station, TX, USA}
+\and
+\IEEEauthorblockN{Sahil Gidwani}
+\IEEEauthorblockA{\textit{Texas A\&M University}\\
+College Station, TX, USA}
+}
+
+\maketitle
+
+\begin{abstract}
+Next-day wildfire models assign every 1 km pixel a fire score, but turning those scores into a map requires a cutoff, and the usual choices (a probability of 0.5, or the cutoff with the best F1 score) say nothing about how much fire the map will miss. We present WISER (Wildfire Intelligence with Spatial Evaluation and Risk-control), a calibration layer that sits on top of any scoring model and chooses the cutoff with conformal risk control so that the expected share of missed next-day fire pixels stays below a chosen target. WISER treats the image crop, not the pixel, as the exchangeable unit, unifies per-crop, pooled, capped and population-restricted miss rates under one rule with an exact solver, and adds a second, stricter cutoff for populated pixels. On the Next Day Wildfire Spread benchmark, every WISER variant keeps its promise on average over 1,000 random re-splits, whereas a previously published pixel-pooled rule exceeds its target on average at every calibration size. At a 10 percent target, gradient-boosted trees need to flag 50 percent of the land, against 59 percent for a small U-Net and 62 percent for a calibrated distance buffer, even though the U-Net has the higher average precision. A single cutoff misses 20 to 40 percent of fire in populated pixels; the two-cutoff version brings this to 2 to 4 percent for 3 to 6 extra points of flagged land, about half the cost of flagging every populated pixel. Nearly all misses are new fire more than 3 km from the nearest fire detected today.
+\end{abstract}
+
+\begin{IEEEkeywords}
+wildfire spread prediction, conformal risk control, uncertainty quantification, image segmentation, exposure-aware evaluation
+\end{IEEEkeywords}
+
+%=====================================================================
+\section{Introduction and Project Overview}
+%=====================================================================
+
+Machine-learning models for next-day wildfire spread take today's satellite fire detections together with weather, fuel, terrain and population layers, and output a score for every 1 km pixel: how likely it is that the satellite will detect fire there tomorrow~\cite{huot2022ndws}. To turn those scores into a map, someone has to pick a cutoff. Cutoffs chosen by habit, such as a probability of 0.5 or the value that maximises F1, come with no statement about how much fire the map will miss. On the Next Day Wildfire Spread (NDWS) benchmark, the only prior conformal study reports that a 0.5 cutoff misses 28--93\,\% of next-day fire pixels across its three models~\cite{dayan2026crc}. In our own runs, a 0.5 cutoff on every learned model flags under 1\,\% of the land and misses 94--100\,\% of tomorrow's fire, because fire occupies only about 3\,\% of the pixels in a crop and almost no pixel reaches a probability of 0.5.
+
+\textbf{Why it matters.} A missed fire pixel is the costly error in this setting, and some misses matter more than others. Homes in the US wildland--urban interface grew from 30.8 to 43.4 million between 1990 and 2010~\cite{radeloff2018wui}, and in California interface areas held half of the destroyed buildings while covering only 2\,\% of the burned area~\cite{kramer2019interface}. A useful map therefore needs (i) a checkable bound on missed fire and (ii) a way to treat misses near people more strictly, with the price in flagged area made explicit.
+
+\textbf{Application setting.} We study retrospective, decision-support maps on NDWS: 64\,$\times$\,64\,km tiles over the contiguous US, 2012--2020, with MODIS active-fire detections as the label~\cite{huot2022ndws,giglio2015mod14}. The maps are not evacuation tools; the data has 1 km daily resolution and, in its authors' words, lacks ``the fine-scale information required for tactical decision-making''~\cite{huot2022ndws}.
+
+\textbf{Goal.} Our goal is a map whose cutoff is chosen so that, for crops like the calibration crops, the \emph{expected} share of MODIS-detected next-day fire pixels that go unflagged is at most a target $\alpha$, and to measure how much of the map must be flagged to keep that promise.
+
+\textbf{Contributions.}
+\begin{enumerate}
+\item \textbf{One calibration rule, WISER,} that controls the per-crop miss rate, a capped pooled miss rate and the miss rate in populated pixels, with an exact $O(m\log m)$ solver and a feasibility check for the amount of calibration data. It follows directly from the conformal risk control (CRC) theorem~\cite{angelopoulos2024crc}; we do not claim a new theorem.
+\item \textbf{A careful evaluation on NDWS} that uses the official window-disjoint split, random 32\,$\times$\,32 crops (removing a centring shortcut in the tiles), 1,000 random re-splits to check validity, flagged area against no-learning baselines, and a breakdown of where the misses fall. It includes a test of the previously published pixel-pooled rule~\cite{dayan2026crc}, which we find exceeds its target on average.
+\item \textbf{An exposure-aware two-cutoff version} that holds misses in populated pixels to a stricter target, compared against the obvious alternative of flagging every populated pixel, with its equity limits stated.
+\item \textbf{A finding about model selection:} the model with the best average precision is not the one that keeps the promise with the least land. Gradient-boosted trees rank worse than a U-Net but flag about 9 points less land.
+\end{enumerate}
+The code reproduces every number from a fresh clone, and a static HTML gallery of 97 test crops shows observed fire, flagged area and misses under each rule.
+
+%=====================================================================
+\section{Background and Related Work}
+%=====================================================================
+
+\textbf{Next-day wildfire spread prediction.} NDWS~\cite{huot2022ndws} established the next-day active-fire task with 12 input layers; its convolutional autoencoder reached 28.4\,\% AUC-PR against 11.5\,\% for persistence (``tomorrow equals today''). The best official-split single models now reach about 0.35 AUC-PR (U-Net 0.346)~\cite{esparza2026modular}. Several consistent findings shape our design. First, today's fire mask dominates: removing it hurts most, and a U-Net given only the previous fire mask has been reported to match 12-input models~\cite{fitzgerald2023attention}. Second, architecture matters less than tuning: Swin-based models tie with or lose to tuned U-Nets on NDWS~\cite{zhou2025cnn,esparza2026modular} and on WildfireSpreadTS~\cite{gerard2023wsts,lahrichi2026wsts}. Third, metrics change rankings: the model with the highest average precision (AP) can flag 4--5$\times$ the burned area at a 0.5 cutoff~\cite{gopakumar2026bench}, and lenient labelling choices can inflate F1 by over 44\,\%~\cite{han2026firesense}. Fourth, MODIS labels are noisy and miss fire under cloud and between overpasses~\cite{karlsson2025modis}, and transfer across regions is weak~\cite{ettahri2026canada}. Uncertainty methods such as MC dropout, Bayesian networks and ensembles have been applied to spread maps~\cite{chakravarty2025spatial}, but none gives a finite-sample bound on missed fire.
+
+\textbf{Conformal risk control.} CRC~\cite{angelopoulos2024crc} picks a threshold from calibration data so that the \emph{expected} loss on a new example is at most $\alpha$, provided the examples are exchangeable and the loss is bounded and monotone in the threshold~\cite{angelopoulos2021gentle}. In segmentation the example is the image~\cite{mossina2024segmentation}; calibrated dilation of a predicted mask~\cite{mossina2025morph} is the precedent for our calibrated distance buffer. Related tools give high-probability rather than expected-value control (RCPS~\cite{bates2021rcps}, Learn then Test~\cite{angelopoulos2025ltt}), group-conditional guarantees~\cite{aldirawi2026group}, hierarchical data handling~\cite{lee2023hierarchical}, or robustness to shift~\cite{tibshirani2019shift,barber2023beyond}. Because CRC's guarantee averages over calibration sets, the realised risk on a single calibration set can land slightly above $\alpha$; this happens about half the time at $n=500$~\cite{hultberg2026anytime}.
+
+\textbf{Conformal methods for wildfire.} Prior work includes prediction sets for wildfire magnitude~\cite{xu2022spatio} and calibrated alarm thresholds for fire detectors~\cite{sandireddy2026alarm}. The work closest to ours~\cite{dayan2026crc} applies CRC to NDWS with LightGBM, a Tiny U-Net and a ResGNN-U-Net. Its strengths are the right framing (a calibrated miss rate as the safety target, flagged area as the cost) and a tree-versus-U-Net comparison. Its main limitations are that (i) it pools all calibration \emph{pixels} and takes a quantile, which assumes the pixels are independent even though pixels in a tile are strongly correlated; (ii) its realised miss rates (5.2--5.9\,\%) all exceed the 5\,\% target; (iii) it uses a random re-split and full tiles, so overlapping tiles of one fire fall on both sides and the model can exploit the fact that tiles are centred on tomorrow's fire, which likely explains its AUROC of 0.97 against about 0.85 elsewhere; and (iv) it selects checkpoints on the calibration split.
+
+\textbf{How WISER differs.} We make the crop the calibration unit, add the one-example margin that CRC requires, use the official split and random crops, keep calibration data out of every other choice, and add an exposure-aware variant. To our knowledge (literature search, November 2026), no per-crop or exposure-aware CRC study for wildfire spread maps has been published.
+
+%=====================================================================
+\section{Problem Formulation}
+%=====================================================================
+
+\textbf{Inputs and outputs.} Each example is a 32\,$\times$\,32\,km crop $x_i\in\mathbb{R}^{12\times 32\times 32}$ of an NDWS tile, holding 12 day-$t$ layers (Section~\ref{sec:data}). The label $y_i\in\{-1,0,1\}^{32\times 32}$ is tomorrow's MODIS fire mask, with $-1$ marking unknown pixels (cloud or unprocessed), which are excluded from every count. A scoring model $f$ outputs a real score $s_{ij}=f(x_i)_j$ for each pixel $j$; only the ranking of scores matters. Given a cutoff $t$, the map flags $\mathcal{F}_i(t)=\{j: s_{ij}\ge t\}$. Lowering $t$ only adds pixels, so the flagged sets are nested.
+
+\textbf{Misses.} Let $P_i=|\{j: y_{ij}=1\}|$ be the number of fire pixels tomorrow and $\mathrm{FN}_i(t)=|\{j: y_{ij}=1,\, s_{ij}<t\}|$ the number left unflagged. The per-crop miss fraction is
+\begin{equation}
+\rho_i(t)=\frac{\mathrm{FN}_i(t)}{P_i}\quad(\rho_i:=0 \text{ if } P_i=0),\label{eq:rho}
+\end{equation}
+which is non-increasing as $t$ decreases and bounded in $[0,1]$.
+
+\textbf{Task.} Given $n$ calibration crops $\{(x_i,y_i)\}_{i=1}^n$ and a target $\alpha\in(0,1)$, choose $\hat t$ such that, for a new test crop $(x_{n+1},y_{n+1})$,
+\begin{equation}
+\mathbb{E}\big[\omega_{n+1}\,\rho_{n+1}(\hat t)\big]\;\le\;\alpha\,\mathbb{E}\big[\omega_{n+1}\big],\label{eq:goal}
+\end{equation}
+where $\omega_i\in[0,1]$ is a crop weight that defines which average of misses is controlled (Table~\ref{tab:weights}). Among all cutoffs satisfying \eqref{eq:goal}, we want the one that flags the least area,
+\begin{equation}
+\mathrm{Area}(t)=\frac{\sum_i |\{j:\, s_{ij}\ge t,\ y_{ij}\neq -1\}|}{\sum_i |\{j:\, y_{ij}\neq -1\}|}.\label{eq:area}
+\end{equation}
+The expectation in \eqref{eq:goal} is over both the calibration set and the test crop.
+
+\textbf{Assumptions.} (A1) Calibration and test crops are exchangeable; this holds exactly under random re-splits and only approximately across the official time windows. (A2) The truth is the MODIS detection mask. (A3) Crops follow NDWS sampling: fire on day $t$, tiles centred on day-$t{+}1$ fire. (A4) All settings ($\alpha$, the cap $c$, the population threshold $\tau$, $\alphapop$) are fixed before calibration, and calibration data is used for nothing else. (A5) Flagging more never increases misses.
+
+\textbf{What counts as success.} (i) \emph{Valid}: averaged over re-splits, the realised miss rate is at most $\alpha$ within simulation error; on the official test split it lands near $\alpha$. (ii) \emph{Useful}: the flagged area is well below 100\,\%, and learned models flag less than a no-learning distance buffer at the same $\alpha$. (iii) \emph{Exposure-aware}: a stricter target in populated pixels is met while flagging less than ``flag every populated pixel''.
+
+\textbf{What the promise does not say.} It does not bound the miss rate of any single crop; it is not a statement about one calibration draw; it says nothing about fire the satellite did not detect, about other years, regions or sensors, about landscapes without fire today, or about anyone's safety.
+
+%=====================================================================
+\section{Proposed Approach: WISER}
+%=====================================================================
+
+\subsection{Pipeline}
+
+WISER is a calibration layer that works on top of any scoring model (Fig.~\ref{fig:pipeline}). (1) A model scores every pixel of every validation, calibration and test crop; the scores are saved once. (2) On the calibration crops only, the WISER rule picks the cutoff. (3) On the test crops, we measure the realised miss rate and the flagged area. Calibration runs in NumPy in float64 on saved scores, so it is cheap to repeat 1,000 times for the validity checks.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=0.85cm, text width=1.62cm, inner sep=2pt, fill=#1},
+  box/.default=white,
+  arr/.style={-{Stealth[length=2mm]}, thick},
+  node distance=0.35cm and 0.32cm]
+\node[box=gray!12] (data) {NDWS tile\\ 12 layers, 64$\times$64};
+\node[box=gray!12, right=of data] (crop) {Random\\ 32$\times$32 crop};
+\node[box=blue!10, right=of crop] (model) {Scoring model\\ buffer / trees / U-Net};
+\node[box=orange!15, below=0.7cm of model] (cal) {WISER rule on calibration crops};
+\node[box=orange!15, left=of cal] (pop) {Populated pixels: stricter $\alphapop$};
+\node[box=green!12, left=of pop] (test) {Test crops: miss rate + flagged area};
+\draw[arr] (data) -- (crop);
+\draw[arr] (crop) -- (model);
+\draw[arr] (model) -- node[right, align=left, font=\scriptsize]{saved\\scores} (cal);
+\draw[arr] (cal) -- (pop);
+\draw[arr] (pop) -- (test);
+\end{tikzpicture}
+\caption{The WISER pipeline. Models are trained on the training split and selected on the validation half of the official eval split; cutoffs are chosen on the calibration half; all reported numbers come from the official test split.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{The crop as the calibration unit}
+
+Pixels in the same crop share weather, terrain and the same fire, so they are not exchangeable examples. The CRC guarantee does hold for crops, provided each crop contributes one bounded loss. Different choices of the weight $\omega_i$ in \eqref{eq:goal} give different ways of averaging misses (Table~\ref{tab:weights}). A worked example: crop A has 2 fire pixels and misses 1 (50\,\%); crop B has 100 and misses 5 (5\,\%). The per-crop rate is 27.5\,\%, the pooled rate 6/102\,=\,5.9\,\%, and the rate capped at $c=32$ is $(1+32\cdot 0.05)/(2+32)=7.6\,\%$. The per-crop rate lets a 2-pixel fire count as much as a 100-pixel one; the pooled rate lets big fires dominate; the capped rate sits between the two and is our main rule.
+
+\begin{table}[t]
+\caption{Miss rates unified by the WISER rule}
+\label{tab:weights}
+\centering
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Miss rate} & \textbf{Weight $\omega_i$} & \textbf{Cost per missed pixel} & \textbf{Role}\\
+\midrule
+Per-crop & $\mathbb{1}[P_i>0]$ & $1/P_i$ & Standard CRC\\
+Pooled & $P_i/1024$ & $1/1024$ & Valid pooled\\
+Capped & $\min(P_i,c)/c$ & $\min(P_i,c)/(c\,P_i)$ & \textbf{Main rule}\\
+Populated & $\mathbb{1}[P^{\mathrm{pop}}_i>0]$ & $1/P^{\mathrm{pop}}_i$ & Exposure-aware\\
+\bottomrule
+\multicolumn{4}{@{}p{0.95\columnwidth}@{}}{\scriptsize For the populated rate, $\rho_i$ counts only fire pixels with population density $\ge\tau$, and $P^{\mathrm{pop}}_i$ is their number.}
+\end{tabular}
+\end{table}
+
+\subsection{The WISER rule}
+
+Define the per-crop loss $L_i(t)=\omega_i\big(\rho_i(t)-\alpha\big)$. It is non-increasing as $t$ decreases and bounded above by $B=1-\alpha$. Applying Theorem~1 of CRC~\cite{angelopoulos2024crc} with target 0, the rule is
+\begin{equation}
+\hat t=\sup\Big\{t:\ \sum_{i=1}^{n}\omega_i\big(\rho_i(t)-\alpha\big)+(1-\alpha)\le 0\Big\}, \label{eq:rule}
+\end{equation}
+and the guarantee is $\mathbb{E}[L_{n+1}(\hat t)]\le 0$, which is exactly \eqref{eq:goal}. In words: the weighted misses on the calibration crops, plus a margin of one worst-case crop, must fit within $\alpha$ times the total weight. Taking the largest such cutoff flags the least area. If no cutoff qualifies, WISER flags everything---useless, but honest. For the per-crop and populated rates, \eqref{eq:goal} reads ``the expected miss rate is at most $\alpha$''; for the pooled and capped rates it reads ``the (capped) pooled miss rate is at most $\alpha$''.
+
+\textbf{Feasibility.} Let $\neff=\sum_i\omega_i$. A useful cutoff exists only if the budget $\alpha\neff-(1-\alpha)$ is non-negative, i.e.\ $\neff\ge(1-\alpha)/\alpha$: 19 at $\alpha=5\,\%$ and 9 at $\alpha=10\,\%$. The margin then consumes $(1-\alpha)/\neff$ of the miss budget. With about 940 calibration crops, $\neff$ is in the hundreds for the per-crop and capped rates, so the margin is small. For the pooled rate, each crop weighs $P_i/1024$; with a mean of 29 fire pixels per crop, $\neff$ is only about 27, and the rule must allow for a crop with up to 1,024 fire pixels. This is why the capped rate is the main rule.
+
+\textbf{Exact solver.} Because $\rho_i(t)$ changes only when $t$ crosses a fire pixel's score, \eqref{eq:rule} reduces to a weighted quantile. Each calibration fire pixel $k$ (in crop $i$) gets a cost $\omega_i/P_i$. Sort all $m$ calibration fire pixels by score; walk up from the lowest, accumulating costs while they fit within the budget; the cutoff is the score of the first pixel that cannot be afforded:
+\begin{equation}
+\hat t=s_{(k^\star+1)},\quad k^\star=\max\Big\{k:\ \sum_{l\le k}\mathrm{cost}_{(l)}\le\alpha\neff-(1-\alpha)\Big\}. \label{eq:solver}
+\end{equation}
+This costs $O(m\log m)$ and is exact; pixels tied at the cutoff are flagged, which errs on the safe side. We verified the solver against synthetic crops with known answers and a brute-force search over cutoffs. Algorithm~1 lists the procedure.
+
+\begin{figure}[t]
+\hrule\vspace{3pt}
+\noindent\textbf{Algorithm 1:} Exact WISER cutoff\vspace{2pt}\hrule\vspace{2pt}
+\small
+\begin{algorithmic}[1]
+\REQUIRE calibration scores $s$, labels $y$, weights $\omega_i$, target $\alpha$
+\STATE $\neff\leftarrow\sum_i\omega_i$; \ $b\leftarrow\alpha\,\neff-(1-\alpha)$
+\IF{$b<0$}
+\RETURN $-\infty$ \COMMENT{too little data: flag everything}
+\ENDIF
+\STATE $\mathcal{K}\leftarrow$ all fire pixels $(i,j)$ with $y_{ij}=1$; cost$_{ij}\leftarrow\omega_i/P_i$
+\STATE sort $\mathcal{K}$ by score ascending: $s_{(1)}\le\dots\le s_{(m)}$
+\STATE $C_k\leftarrow\sum_{l\le k}\mathrm{cost}_{(l)}$ for $k=1,\dots,m$
+\STATE $k^\star\leftarrow\max\{k: C_k\le b\}$ \ (0 if none)
+\IF{$k^\star=m$}
+\RETURN $+\infty$ \COMMENT{every fire pixel may be missed}
+\ENDIF
+\RETURN $s_{(k^\star+1)}$ \COMMENT{flag pixels with $s\ge\hat t$}
+\end{algorithmic}
+\vspace{2pt}\hrule
+\label{alg:solver}
+\end{figure}
+
+\textbf{The pixel-pooled rule as a special case.} The rule of~\cite{dayan2026crc} leaves the lowest $\lceil\alpha(m+1)\rceil-1$ of the $m$ calibration fire pixels unflagged. It is the pooled rule without the $(1-\alpha)$ worst-case-crop margin and with each pixel treated as an independent example, so it carries no guarantee. We run it on our scores as a comparison.
+
+\textbf{A calibrated distance buffer for free.} Scoring each pixel by minus its distance to the nearest pixel burning today, the same rule returns a radius $r$: ``flag every pixel within $r$\,km of today's fire'', with the same guarantee. This is the no-learning baseline every learned model must beat.
+
+\subsection{Exposure-aware two-cutoff version}
+
+A pixel is \emph{populated} if its GPWv4 population density~\cite{ciesin2018gpw} is at least $\tau=10$ people/km$^2$; this split is computed from the inputs and fixed before calibration. WISER then runs twice, each time on its own pixels: populated pixels get a cutoff $\hat t_{\mathrm{pop}}$ calibrated so that their per-crop miss rate is at most a stricter $\alphapop=\alpha/2$, and all other pixels use the main capped cutoff at $\alpha$. Extra area is spent only where people are. We use the per-crop rate for populated pixels because most crops hold only a few populated fire pixels. The obvious alternative, flagging every populated pixel and using the standard cutoff elsewhere, never misses populated fire; the two-cutoff version must flag less to be worthwhile.
+
+\subsection{Scoring models}
+
+\textbf{Persistence} flags today's fire. \textbf{Distance buffers} score by distance to today's fire, measured either inside the 32\,km window only (\emph{buffer, window}; the same view the models get) or on the whole 64\,km tile (\emph{buffer, tile}; a stronger rule that sees fire outside the window). \textbf{Gradient-boosted trees} (scikit-learn \texttt{HistGradientBoostingClassifier}~\cite{pedregosa2011sklearn}, in the spirit of LightGBM~\cite{ke2017lightgbm}) use 15 per-pixel features: the 12 inputs, distance to today's nearest fire inside the window, and the counts of pixels burning today in the surrounding 3\,$\times$\,3 and 7\,$\times$\,7\,km. The \textbf{Tiny U-Net}~\cite{ronneberger2015unet} has 470,401 parameters: two encoder stages (32 and 64 channels), a 128-channel bottleneck at 8\,$\times$\,8, two decoder stages with skip connections, and a 1\,$\times$\,1 head producing one logit per pixel. The \textbf{fire-only U-Net} is the same network given only today's fire mask, to test whether the other 11 layers help.
+
+\subsection{Selecting models by the land they need}
+
+A model that ranks fire pixels higher can keep a higher cutoff for the same miss rate, so model quality shows up as flagged area. We therefore early-stop and select models by \emph{the land WISER (capped) needs to keep a 10\,\% promise on the validation crops}, not by validation AP. Section~\ref{sec:results} shows why: AP rewards ranking the easy fire pixels next to today's fire at the top, whereas keeping a 90--95\,\% promise depends on the hardest ones.
+
+%=====================================================================
+\section{Data and Experimental Setup}\label{sec:data}
+%=====================================================================
+
+\textbf{Dataset.} NDWS~\cite{huot2022ndws} (Kaggle, CC BY 4.0) holds 18,545 tiles of 64\,$\times$\,64 pixels at 1 km over the contiguous US, 2012--2020. Inputs are elevation (SRTM); wind direction and speed, minimum and maximum temperature, specific humidity, precipitation and the Energy Release Component (GRIDMET, about 4 km, daily); the Palmer Drought Severity Index; NDVI (VIIRS, 500 m, 8-day); population density (GPWv4.11~\cite{ciesin2018gpw}); and today's fire mask (MODIS MOD14A1~\cite{giglio2015mod14}). Fire covers 1.14\,\% of valid pixels and 2.39\,\% of pixels are unknown.
+
+\textbf{Data checks and quirks.} Our week-1 audit found three properties that shape the design. (i) \emph{Tiles are centred on tomorrow's fire}: in 85\,\% of tiles the central 2\,$\times$\,2 pixels burn tomorrow (fire rate 54\,\% there against 1.1\,\% overall), so a full-tile model can learn ``fire is in the middle''. Like the NDWS authors, we use random 32\,$\times$\,32 crops. (ii) \emph{Only ongoing fires}: every tile has fire today, and 89\,\% also have fire tomorrow. (iii) \emph{No coordinates, dates or fire ids}, so other layers cannot be joined and results cannot be split by region or year. We also found 860 exact-duplicate tiles in 396 groups and kept only the first of each. On our crops, 78\,\% of tomorrow's fire pixels were not burning today, and crops hold 29.3 fire pixels on average (median 12; a quarter have 32 or more, which motivated the cap $c=32$). Our metric code reproduces the published persistence precision and recall on full test tiles exactly (35.7\,\% / 27.3\,\%).
+
+\textbf{Splits.} The official split assigns shuffled 8-day windows to train, eval and test (about 8:1:1), so we call it \emph{window-disjoint}, not leakage-free. Table~\ref{tab:splits} lists our data roles. Validation and calibration are the two halves of the official eval split, cut in chunks of 50 consecutive records so that tiles of one fire mostly stay together. An early version carved validation from the training split; it shared weeks and fires with training and inflated U-Net AP to 0.385, against 0.219 on unseen weeks, so we moved it.
+
+\begin{table}[t]
+\caption{Data roles (crops after removing exact duplicates)}
+\label{tab:splits}
+\centering
+\begin{tabular}{@{}lrl@{}}
+\toprule
+\textbf{Role} & \textbf{Tiles} & \textbf{Used for}\\
+\midrule
+Train (official train) & 14,555 & Fitting models\\
+Validation (half of official eval) & 940 & Model selection, early stopping\\
+Calibration (other half) & 937 & Choosing the cutoff only\\
+Test (official test) & 1,649 & Reporting only\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Preprocessing.} TFRecords are converted once to NumPy arrays. Each input is clipped to its 0.1--99.9 percentile range and standardised, using statistics computed from the training tiles only. Training draws a fresh random crop each time a tile is sampled; validation, calibration and test crops are drawn once with a fixed seed and saved. We do not use flips or rotations, because they would change the meaning of the wind-direction layer. Derived features per crop are the distance to today's nearest fire, a new-fire mask (fire tomorrow, not today), and a populated mask.
+
+\textbf{Models and hyperparameters.} The U-Nets use binary cross-entropy on valid pixels, AdamW with learning rate $10^{-3}$, weight decay 0.01, a cosine schedule over 15 epochs, batch size 128 and patience 7; these settings won a five-way comparison on validation AP. The trees use up to 500 iterations with 63 leaves and internal early stopping (20 rounds), trained on every fire pixel of one random window per training tile plus a 5\,\% sample of non-fire pixels, re-weighted by 20. Every learned model is trained with three seeds (0, 1, 2).
+
+\textbf{Locked settings.} Before any calibration touched the test crops we fixed: main models (trees and Tiny U-Net), $\alpha\in\{5\,\%,10\,\%\}$, $c=32$, $\tau=10$ people/km$^2$, $\alphapop=\alpha/2$, crop seed 0, and the rule for choosing example crops. Anything changed afterwards would be labelled exploratory; nothing was.
+
+\textbf{Compute and tools.} Development ran on Apple M4 laptops (PyTorch on MPS). All final results were regenerated from one fresh clone on the Texas A\&M HPRC Grace cluster with Slurm: data preparation on 4 CPUs, baselines and trees on 16 CPUs each, U-Nets on one NVIDIA A100 each, and evaluation on 24 CPUs. A U-Net run takes about 3 minutes on a GPU; a tree run about 13 seconds. We used PyTorch~\cite{paszke2019pytorch}, NumPy~\cite{harris2020numpy} and scikit-learn~\cite{pedregosa2011sklearn}; MAPIE~\cite{taquet2022mapie} served as a reference implementation of risk control.
+
+\textbf{Baselines and comparison rules.} Models: flag everything, persistence, both distance buffers, trees, fire-only U-Net and Tiny U-Net. Rules, all on the same scores and calibration crops: a fixed 0.5 cutoff (no guarantee), the pixel-pooled rule~\cite{dayan2026crc} (no valid guarantee), standard per-crop CRC, WISER pooled, \textbf{WISER capped}, and \textbf{WISER + populated cutoff}.
+
+\textbf{Validity protocol.} \emph{Check 1, random re-splits}: pool the calibration and test crops (2,586), and 1,000 times draw a calibration set of 100, 200, 400, 800 or 1,293 crops, calibrate, and measure on the rest. For every CRC rule the average realised miss rate must be at most $\alpha$ within simulation error (at most 0.14 points). \emph{Check 2, official split}: calibrate on the calibration half and measure on the test split, then swap the two. Each direction is a single draw, so a small excess over $\alpha$ can be chance.
+
+%=====================================================================
+\section{Evaluation and Results}\label{sec:results}
+%=====================================================================
+
+\textbf{Metrics.} The primary metric is the \emph{realised miss rate} on test crops under the same definition the cutoff was calibrated for, always reported next to the \emph{flagged area}~\eqref{eq:area}. We also report the miss rate on new fire (not burning today), AP to measure ranking, and AUROC only for comparison with prior work: with about 99\,\% non-fire pixels it is high for almost any model (0.84--0.86 for every learned model and the buffers here, 0.62 for persistence). Accuracy is meaningless at 1\,\% fire and is not used. Uncertainty is given as the spread over three training seeds and, where noted, a 1,000-sample bootstrap over test crops.
+
+\subsection{RQ1: Does the promise hold?}
+
+\textbf{Random re-splits.} Fig.~\ref{fig:validity} shows the average realised miss rate minus its target. Every CRC-based rule keeps its promise on average for all three models, both values of $\alpha$, and every calibration size, so the implementation passes the sanity check. As expected, the margin is conservative at small calibration sets (WISER capped is 1.3--1.7 points below target with 100 crops) and shrinks to 0.1--0.2 points with 1,293 crops. The populated cutoff stays below its stricter target $\alphapop$, and the remaining pixels stay under $\alpha$ (8.4--9.9\,\% capped at $\alpha=10\,\%$). In contrast, \emph{the pixel-pooled rule is above its target on average at every calibration size}, by up to 1.3 points with 100 crops (U-Net), shrinking as the set grows. This is what its missing margin and independence assumption predict. WISER pooled is unusable at this data size: its effective sample is so small that it flags everything until about 400 crops and remains 2.4--2.5 points conservative at 1,293.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=\columnwidth, height=5.4cm,
+  xmode=log, log basis x=10,
+  xtick={100,200,400,800,1293},
+  xticklabels={100,200,400,800,1293},
+  xlabel={Calibration-set size (crops)},
+  ylabel={Average miss rate minus target (points)},
+  ymin=-4, ymax=1.6,
+  grid=major, grid style={gray!20},
+  legend style={font=\scriptsize, at={(0.98,0.03)}, anchor=south east, fill=white, fill opacity=0.9, text opacity=1},
+  tick label style={font=\scriptsize}, label style={font=\footnotesize},
+  every axis plot/.append style={thick, mark size=1.8pt},
+  error bars/y dir=both, error bars/y explicit]
+\addplot[red!80!black, mark=triangle*] coordinates {
+  (100,0.85) +- (0,0.45) (200,0.35) +- (0,0.25) (400,0.2) +- (0,0.1) (800,0.15) +- (0,0.05) (1293,0.05) +- (0,0.05)};
+\addlegendentry{Pixel-pooled \cite{dayan2026crc}}
+\addplot[blue!80!black, mark=*] coordinates {
+  (100,-1.5) +- (0,0.2) (200,-0.85) +- (0,0.05) (400,-0.45) +- (0,0.05) (800,-0.15) +- (0,0.05) (1293,-0.15) +- (0,0.05)};
+\addlegendentry{WISER capped}
+\addplot[teal, mark=square*] coordinates {
+  (100,-0.7) +- (0,0.2) (200,-0.4) +- (0,0) (400,-0.2) +- (0,0) (800,-0.05) +- (0,0.05) (1293,-0.1) +- (0,0)};
+\addlegendentry{Per-crop CRC}
+\addplot[orange!90!black, mark=diamond*] coordinates {
+  (100,-3.1) +- (0,0.6) (200,-1.85) +- (0,0.25) (400,-0.8) +- (0,0.1) (800,-0.4) +- (0,0) (1293,-0.25) +- (0,0.05)};
+\addlegendentry{Populated cutoff (vs.\ $\alpha_{\mathrm{pop}}$)}
+\addplot[black, dashed, thin, no markers, forget plot] coordinates {(90,0) (1450,0)};
+\end{axis}
+\end{tikzpicture}
+\caption{Validity check 1: average realised miss rate minus its target over 1,000 random re-splits of the pooled calibration and test crops. Markers show the midpoint and bars the range across models (trees, U-Net, whole-tile buffer) and $\alpha\in\{5\,\%,10\,\%\}$. Values above the dashed line break the promise. Simulation error is at most 0.14 points.}
+\label{fig:validity}
+\end{figure}
+
+\textbf{Official split.} Table~\ref{tab:official} reports the realised miss rate and flagged area at $\alpha=10\,\%$ in both directions. The CRC rules land within about 2.5 points of $\alpha$ either way, consistent with single draws of a guarantee that holds on average (the bootstrap interval for the trees' capped rate, seed 0, is 9.6--12.3\,\%). The pixel-pooled rule shows the largest excess, 14.7\,\% against a 10\,\% target for the U-Net in the swapped direction; it also flags less land precisely because it has no margin. Per-crop CRC needs 3--11 more points of land than capped at the same $\alpha$, because it must protect small fires as much as large ones. At the fixed 0.5 cutoff, every learned model flags under 1\,\% of the land and misses 94--100\,\% of fire.
+
+\begin{table}[t]
+\caption{Validity check 2 at $\alpha=10\,\%$: realised miss rate / flagged land (\%), official split, mean over 3 seeds}
+\label{tab:official}
+\centering
+\setlength{\tabcolsep}{2.6pt}
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}lcccccc@{}}
+\toprule
+& \multicolumn{2}{c}{\textbf{Trees}} & \multicolumn{2}{c}{\textbf{U-Net}} & \multicolumn{2}{c}{\textbf{Buffer, tile}}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(l){6-7}
+\textbf{Rule} & cal$\to$test & test$\to$cal & cal$\to$test & test$\to$cal & cal$\to$test & test$\to$cal\\
+\midrule
+WISER capped & 10.5/50 & 9.2/52 & 9.2/59 & 10.6/59 & 10.3/62 & 9.0/65\\
+Per-crop CRC & 12.0/54 & 8.2/58 & 10.9/62 & 9.3/66 & 12.4/73 & 7.3/79\\
+Pixel-pooled & 8.2/54 & \textbf{12.4}/49 & 6.7/63 & \textbf{14.7}/54 & 9.4/52 & 10.6/51\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{RQ2: What does the promise cost?}
+
+Table~\ref{tab:cost} and Fig.~\ref{fig:cost} compare models under WISER capped on the test split. All learned models and the whole-tile buffer keep the promise near $\alpha$. Persistence and the window-only buffer must flag everything up to $\alpha=15\,\%$: a quarter of the calibration crops have fire tomorrow but none today inside the window, and those crops hold 14\,\% of tomorrow's fire, which neither rule can rank.
+
+\begin{table}[t]
+\caption{Cost of the promise: WISER capped on the test split (mean $\pm$ spread over 3 seeds)}
+\label{tab:cost}
+\centering
+\setlength{\tabcolsep}{3pt}
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}lccc@{}}
+\toprule
+& & \multicolumn{2}{c}{\textbf{Missed / flagged land (\%)}}\\
+\cmidrule(l){3-4}
+\textbf{Model} & \textbf{Test AP} & $\alpha=5\,\%$ & $\alpha=10\,\%$\\
+\midrule
+Flag everything & -- & 0 / 100 & 0 / 100\\
+Persistence & 0.115 & 0 / 100 & 0 / 100\\
+Buffer, window & 0.222 & 0 / 100 & 0 / 100\\
+Buffer, tile (r = 26 / 21 km) & 0.227 & 5.4 / 76 & 10.3 / 62\\
+Fire-only U-Net & 0.258 $\pm$ 0.002 & 3.9 / 83 $\pm$ 2 & 8.5 / 68 $\pm$ 1\\
+Tiny U-Net & \textbf{0.275} $\pm$ 0.006 & 5.0 / 72 $\pm$ 5 & 9.2 / 59 $\pm$ 5\\
+Gradient-boosted trees & 0.209 $\pm$ 0.017 & 5.1 / \textbf{64} $\pm$ 1 & 10.5 / \textbf{50} $\pm$ 1\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=\columnwidth, height=5.2cm,
+  ybar, bar width=6.5pt,
+  ymin=0, ymax=105,
+  ylabel={Flagged land (\%)},
+  symbolic x coords={Persist., Buf.\ window, Buf.\ tile, Fire-only, U-Net, Trees},
+  xtick=data,
+  x tick label style={font=\scriptsize, rotate=20, anchor=north east},
+  tick label style={font=\scriptsize}, label style={font=\footnotesize},
+  legend style={font=\scriptsize, at={(0.98,0.98)}, anchor=north east},
+  enlarge x limits=0.1,
+  grid=major, grid style={gray!20}]
+\addplot[fill=blue!35, draw=blue!60!black] coordinates {(Persist.,100) (Buf.\ window,100) (Buf.\ tile,76) (Fire-only,83) (U-Net,72) (Trees,64)};
+\addplot[fill=orange!55, draw=orange!70!black] coordinates {(Persist.,100) (Buf.\ window,100) (Buf.\ tile,62) (Fire-only,68) (U-Net,59) (Trees,50)};
+\legend{$\alpha=5\,\%$, $\alpha=10\,\%$}
+\end{axis}
+\end{tikzpicture}
+\caption{Flagged land needed to keep the WISER capped promise on the test split (mean over seeds for learned models). Lower is better at the same promise.}
+\label{fig:cost}
+\end{figure}
+
+\textbf{The best ranker is not the cheapest map.} The trees flag the least land: 50\,\% at $\alpha=10\,\%$, about 9 points less than the U-Net and 12 less than the whole-tile buffer, with a seed spread of only 1 point. Yet the U-Net has the higher AP (0.275 against 0.209). The U-Net's flagged land varies more across seeds on test (53--62\,\% at $\alpha=10\,\%$), so its 3-point gap to the buffer is within the seed spread; the trees' lead is not. The explanation lies in the hardest fire. In validation, 31\,\% of windows have no fire today inside them and hold 14\,\% of tomorrow's fire. At a cutoff that catches 90\,\% of all fire, the trees catch 92\,\% of the fire in those windows, while the U-Net seeds catch only 60--66\,\%. The trees score each pixel by its own weather and fuel, while the U-Net mostly predicts fire next to today's fire---which AP rewards, but a 90\,\% promise does not.
+
+\textbf{Do the extra inputs help?} The fire-only U-Net needs 9--11 more points of land than the full U-Net (83\,\% vs.\ 72\,\% at $\alpha=5\,\%$; 68\,\% vs.\ 59\,\% at 10\,\%), several times the seed spread. So the 11 non-fire layers (weather, fuel dryness, vegetation, terrain, population) do help under this criterion, in contrast to reports that a fire-only model matches the full one~\cite{fitzgerald2023attention}. With the same information, the fire-only U-Net beats the window-only buffer (83\,\% vs.\ 100\,\% at $\alpha=5\,\%$) but flags more than the whole-tile buffer, which also sees today's fire outside the window.
+
+\textbf{Selecting by land vs.\ by AP.} U-Net checkpoints chosen by validation land looked better on the validation crops (56.7\,\% vs.\ 58.7\,\% of land at 10\,\%), but with cutoffs from the calibration half they flagged about the same as AP-chosen ones (74/60\,\% vs.\ 72/59\,\% at 5/10\,\%), within the seed spread. The U-Net's handicap is structural, not a matter of which epoch is kept.
+
+\subsection{RQ3: Where are the misses, and who is near them?}
+
+\textbf{Misses by distance.} At $\alpha=10\,\%$ (WISER capped, test split), 40\,\% of tomorrow's fire lies more than 3 km from today's nearest detected fire, and 96--100\,\% of all misses fall there. Within that band the models miss 16--23\,\% of fire; within 3 km they miss under 2\,\%. Continuing fire (burning today and tomorrow) is essentially never missed: \emph{all} misses are new fire (8.7--12.5\,\% of it). The trees miss more of the far fire (23\,\%) than the U-Net (19\,\%) or the buffer (16\,\%) yet flag much less land overall: they spend their miss budget differently.
+
+\textbf{Exposure.} Table~\ref{tab:exposure} and Fig.~\ref{fig:exposure} compare three options at $\alpha=10\,\%$, $\alphapop=5\,\%$. With a single cutoff, populated fire is missed far more often than fire overall: 40\,\% per crop for the trees and 20\,\% for the U-Net (33\,\% for the buffer). By density class, the trees miss 43\,\% of fire in 10--100 people/km$^2$ cells and 48\,\% above 100, against 8--9\,\% in emptier cells; they flag only 9\,\% of the densest land. A model calibrated only on the overall miss rate thus quietly moves its misses toward populated areas. The two-cutoff version brings populated misses to 2.3--3.5\,\% (target 5\,\%) for 3--6 extra points of land, about half of what flagging every populated pixel costs (+6--10 points). At $\alpha=5\,\%$ ($\alphapop=2.5\,\%$), one cutoff misses 8--21\,\% of populated fire; two cutoffs miss 0.5--2.0\,\% for 1.4--3 extra points.
+
+\begin{table}[t]
+\caption{Exposure at $\alpha=10\,\%$, $\alpha_{\mathrm{pop}}=5\,\%$ (test split, mean over seeds; populated = GPWv4 $\ge 10$ people/km$^2$)}
+\label{tab:exposure}
+\centering
+\setlength{\tabcolsep}{3pt}
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}llcccc@{}}
+\toprule
+& & \multicolumn{2}{c}{\textbf{Missed (\%)}} & \multicolumn{2}{c}{\textbf{Flagged (\%)}}\\
+\cmidrule(lr){3-4}\cmidrule(l){5-6}
+\textbf{Model} & \textbf{Option} & Populated & Elsewhere & Land & Populated\\
+\midrule
+\multirow{3}{*}{Trees} & One cutoff & 40.4 & 8.7 & 49.7 & 22.5\\
+& Two cutoffs & \textbf{3.5} & 9.6 & 55.4 & 81.2\\
+& Flag populated & 0 & 8.7 & 60.1 & 100\\
+\midrule
+\multirow{3}{*}{U-Net} & One cutoff & 20.0 & 8.6 & 58.5 & 55.2\\
+& Two cutoffs & \textbf{2.3} & 9.0 & 61.4 & 83.2\\
+& Flag populated & 0 & 8.6 & 64.5 & 100\\
+\midrule
+Buffer & Two cutoffs & 7.9 & 9.4 & 64.9 & 77.2\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=\columnwidth, height=5.0cm,
+  xlabel={Flagged land (\%)}, ylabel={Missed fire in populated pixels (\%)},
+  xmin=47, xmax=67, ymin=-3, ymax=44,
+  grid=major, grid style={gray!20},
+  tick label style={font=\scriptsize}, label style={font=\footnotesize},
+  legend style={font=\scriptsize, at={(0.98,0.98)}, anchor=north east},
+  every axis plot/.append style={thick, mark size=2.2pt}]
+\addplot[blue!80!black, mark=*] coordinates {(49.7,40.4) (55.4,3.5) (60.1,0)};
+\addlegendentry{Trees}
+\addplot[orange!90!black, mark=square*] coordinates {(58.5,20.0) (61.4,2.3) (64.5,0)};
+\addlegendentry{Tiny U-Net}
+\addplot[black, dashed, thin, no markers, forget plot] coordinates {(47,5) (67,5)};
+\node[font=\tiny, anchor=west] at (axis cs:50.2,40.4) {one cutoff};
+\node[font=\tiny, anchor=west] at (axis cs:55.8,9) {two cutoffs};
+\node[font=\tiny, anchor=west] at (axis cs:59,20) {one cutoff};
+\node[font=\tiny, anchor=south east] at (axis cs:66.8,5.3) {$\alpha_{\mathrm{pop}}=5\,\%$};
+\end{axis}
+\end{tikzpicture}
+\caption{Exposure trade-off at $\alpha=10\,\%$ on the test split. Each line connects, from left to right, one cutoff, two cutoffs and flagging every populated pixel. The two-cutoff version reaches the stricter target for about half the extra land of flagging every populated pixel.}
+\label{fig:exposure}
+\end{figure}
+
+\textbf{Where the exposure variant falls short.} On single draws the populated cutoff does not always land under $\alphapop$: 7.9\,\% for the buffer (cal$\to$test) and 6.0--7.6\,\% for the trees and U-Net in the swapped direction. Only about 200 calibration crops contain populated fire (209 of 937), so each draw is noisy. Averaged over re-splits it stays under its target (Fig.~\ref{fig:validity}).
+
+\textbf{Qualitative examples.} Example crops were chosen by a rule fixed in advance (median-miss crop, a 90th-percentile failure, a crop with populated fire, and the crop where buffer and U-Net differ most). Most crops have a small fire with nothing missed, so the median-miss crop misses 0\,\%; the 90th-percentile failure misses 1 of 3 fire pixels. The HTML gallery shows 97 test crops with panels for observed fire, flagged area, missed fire and population, switchable between WISER, per-crop CRC, the pixel-pooled rule and the two-cutoff rule, and filterable by distance band, density class and fire size.
+
+%=====================================================================
+\section{Discussion and Limitations}
+%=====================================================================
+
+\textbf{What worked.} The crop-level rule is valid in the sense CRC promises, across models, targets and calibration sizes, and the code passed both the synthetic tests and the re-split check. The capped rate is the practical choice: per-crop control costs 3--11 more points of land, and pooled control is infeasible at this data size. The two-cutoff variant achieves a large reduction in populated misses for a modest price.
+
+\textbf{What the numbers say about the problem.} The cost is high. Even the best model flags half the land to keep a 90\,\% promise, and three quarters for 95\,\%. The reason is that 78\,\% of next-day fire is new and 40\,\% appears more than 3 km from today's detections; this fire drives every miss and every flagged pixel beyond the buffer. Better models need better signal for fire away from today's fire, not better ranking near it---which is why AP and the cost of a promise disagree. The flagged area is also inflated by NDWS's sampling: 15\,\% of crops contain no fire tomorrow, carry no weight in the rule, and only add flagged area.
+
+\textbf{Negative and unexpected results.} (i) Our first validation set, carved from training weeks, overstated U-Net AP by 75\,\% and misled early stopping; leakage in this dataset is easy and large. (ii) The pixel-pooled rule's excess over $\alpha$ is modest at the full calibration size (0.0--0.1 points on average), so its failure is most visible with small calibration sets and on single draws; the case against it rests on its lack of a guarantee, not on a large average gap. (iii) Land-based model selection did not improve the U-Net on test, contrary to the validation preview.
+
+\textbf{Limitations of the guarantee.} The promise is in expectation over calibration sets and crops; single draws land above $\alpha$ about half the time. It holds exactly only under exchangeability. Across the official windows it held approximately, but fires that burn for weeks can span windows, and we cannot test other years, regions or sensors because NDWS has no coordinates or dates. A high-probability version (RCPS~\cite{bates2021rcps}) or a block re-split check~\cite{lee2023hierarchical} would strengthen it.
+
+\textbf{Limitations of the data.} Labels are 1 km daily MODIS Terra detections, which miss fire under cloud, short fires and the afternoon peak; every ``miss'' we count is a missed satellite detection. Tiles are selected on the outcome and centred on tomorrow's fire, so results apply to ongoing fire situations as sampled by NDWS. Weather is 4 km and daily.
+
+\textbf{Limitations of the exposure variant.} ``Exposure'' is GPWv4 population density at 1 km, a static census proxy---not people at risk, homes or lives. Density-based rules give rural and tribal communities less protection, and social vulnerability is unevenly distributed and not captured by density~\cite{davies2018unequal,wigtil2016places}. We therefore report misses by density class and keep every other fire pixel under the $\alpha$ target. Better exposure layers (housing density, WUI maps, building footprints) cannot be joined to NDWS. Finally, these maps are not evacuation maps: losses occur within about 100\,m of vegetation~\cite{caggiano2020building} and wind-driven runs unfold within hours, far below this data's resolution.
+
+\textbf{Departures from the original proposal.} The proposal planned Swin-UNet, additional datasets and SAFE/MONITOR/EVACUATE zones. Our audit found that Swin ties with tuned U-Nets~\cite{zhou2025cnn,esparza2026modular}, that the candidate datasets do not align with NDWS, that population is already an NDWS input, and that ``safe'' labels cannot be supported. We narrowed the scope to what a calibrated map can honestly promise, and at what cost.
+
+%=====================================================================
+\section{Conclusion and Future Work}
+%=====================================================================
+
+WISER turns any next-day wildfire scoring model into a map with a checkable promise: for crops like the calibration crops, the expected share of missed MODIS-detected next-day fire pixels is at most $\alpha$. Treating the crop rather than the pixel as the unit, and adding CRC's one-example margin, is what makes that promise hold; a previously published pixel-pooled rule exceeds its target on average. The price is substantial---50\,\% of the land at $\alpha=10\,\%$ for the best model---and it is set almost entirely by new fire away from today's detections. Gradient-boosted trees pay it more cheaply than a higher-AP U-Net, which argues for selecting models by the cost of the promise rather than by ranking metrics. A second, stricter cutoff in populated pixels cuts their miss rate from 20--40\,\% to 2--4\,\% for 3--6 points of land.
+
+Future work: (1) high-probability control with RCPS or Learn then Test~\cite{bates2021rcps,angelopoulos2025ltt}, so the promise holds for the calibration set actually used; (2) block re-splits and hierarchical conformal methods~\cite{lee2023hierarchical} to test validity when crops share fires; (3) group-conditional guarantees~\cite{aldirawi2026group} by fire size or density class; (4) models aimed at new fire away from today's detections, such as hybrids of trees and U-Nets; (5) datasets with coordinates, dates and better exposure layers (e.g.\ WildfireSpreadTS~\cite{gerard2023wsts}) to test the promise under shift and against housing rather than population density; and (6) neutral risk zones (priority / review / not flagged) built from two separately calibrated cutoffs.
+
+\section*{Acknowledgment}
+Final experiments were run on the Grace cluster of Texas A\&M High Performance Research Computing.
+
+\bibliographystyle{IEEEtran}
+\bibliography{wiser}
+
+%=====================================================================
+\appendix
+%=====================================================================
+
+\subsection{Validity check 1 in full}
+
+Table~\ref{tab:resplit} gives the ranges plotted in Fig.~\ref{fig:validity} (average realised miss rate minus target, in points; ranges over the trees, U-Net and whole-tile buffer, seed 0, and $\alpha\in\{5\,\%,10\,\%\}$).
+
+\begin{table*}[t]
+\caption{Random re-splits: average miss rate minus target (points)}
+\label{tab:resplit}
+\centering
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Rule} & \textbf{100} & \textbf{200} & \textbf{400} & \textbf{800} & \textbf{1,293}\\
+\midrule
+WISER capped & $-$1.3 to $-$1.7 & $-$0.8 to $-$0.9 & $-$0.4 to $-$0.5 & $-$0.1 to $-$0.2 & $-$0.1 to $-$0.2\\
+Per-crop CRC & $-$0.5 to $-$0.9 & $-$0.4 & $-$0.2 & $-$0.0 to $-$0.1 & $-$0.1\\
+Populated ($\alphapop$) & $-$2.5 to $-$3.7 & $-$1.6 to $-$2.1 & $-$0.7 to $-$0.9 & $-$0.4 & $-$0.2 to $-$0.3\\
+WISER pooled & $-\alpha$ & $-\alpha$ & $-$5 / $-$7.7 & $-$4 & $-$2.4 to $-$2.5\\
+Pixel-pooled & \textbf{+0.4 to +1.3} & \textbf{+0.1 to +0.6} & +0.1 to +0.3 & +0.1 to +0.2 & +0.0 to +0.1\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{U-Net seeds on validation}
+
+Table~\ref{tab:seeds} shows the three U-Net seeds selected by validation AP, with cutoffs from the calibration half measured on the validation half. Seed 0 won the hyperparameter comparison, so its numbers are slightly flattering. The trees, on the same protocol, reached AP 0.164 but flagged 62\,\% $\pm$ 1 at 5\,\% and 49\,\% $\pm$ 1 at 10\,\%.
+
+\begin{table}[h]
+\caption{Tiny U-Net seeds (validation half, WISER capped)}
+\label{tab:seeds}
+\centering
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Seed} & \textbf{Val.\ AP} & \textbf{5\,\%: missed / flagged} & \textbf{10\,\%: missed / flagged}\\
+\midrule
+0 & 0.250 & 4.7 / 70.8 & 9.3 / 58.0\\
+1 & 0.242 & 5.5 / 72.5 & 9.9 / 58.6\\
+2 & 0.237 & 4.5 / 73.0 & 8.8 / 60.7\\
+Mean & 0.243 & 4.9 / 72.1 & 9.3 / 59.1\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Hyperparameter search}
+
+Five U-Net settings were compared on validation AP (seed 0): 50 epochs, 0.245; 15 epochs, 0.242; 15 epochs at learning rate $3\times10^{-4}$, 0.229; \textbf{15 epochs with weight decay 0.01, 0.250}; 30 epochs at $3\times10^{-4}$ with weight decay 0.01, 0.236. Differences under about 0.01 are within noise; the smaller learning rate clearly hurts.
+
+\subsection{Reproducing the results}
+
+Four commands rebuild everything from a fresh clone: \texttt{python -m wiser.data} (convert NDWS, draw crops, run data checks), \texttt{python -m wiser.train --model \{persistence, buffer\_window, buffer\_tile, trees, unet, unet\_fire\} --seed k}, \texttt{python -m wiser.evaluate} (experiments 2--4, results table and figures), and \texttt{python -m wiser.demo} (HTML gallery). On Grace, \texttt{bash hprc/submit\_all.sh} chains them as Slurm jobs.
+
+\subsection{Wording rules}
+
+To avoid overclaiming, we say ``risk-controlled next-day fire map'' rather than ``evacuation map'', ``not flagged'' rather than ``safe'', ``window-disjoint'' rather than ``leakage-free'', ``miss rate in populated pixels'' rather than ``people at risk'', and ``flags $x$\,\% less land than \ldots\ at the same $\alpha$'' rather than ``outperforms''.
+
+\end{document}
