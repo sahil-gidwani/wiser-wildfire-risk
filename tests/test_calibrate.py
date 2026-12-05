@@ -97,3 +97,15 @@ def test_two_cutoffs_use_the_right_cutoff_in_each_part():
     flagged = flag_two_cutoffs(scores, populated, t_pop, t_rest)
     assert (flagged[populated] == (scores[populated] >= t_pop)).all()
     assert (flagged[~populated] == (scores[~populated] >= t_rest)).all()
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_pixel_list_matches_crop_arrays(kind):
+    """cutoff_from_pixels (used by the re-splits) gives the same cutoff as wiser_cutoff."""
+    from wiser.calibrate import cutoff_from_pixels
+
+    scores, fire = synthetic_crops(300, seed=3)
+    for alpha in (0.05, 0.1, 0.2):
+        expected = wiser_cutoff(scores, fire, alpha, kind, cap=CAP)
+        got = cutoff_from_pixels(scores[fire], np.nonzero(fire)[0], len(scores), alpha, kind, cap=CAP, n_px=64)
+        assert got == expected

@@ -21,12 +21,20 @@ def wiser_cutoff(scores, positives, alpha, kind="capped", cap=CAP):
     where w_i is crop i's weight and rho_i(t) its share of fire missed. The extra (1 - alpha)
     is room for one worst-case crop. Returns -inf (flag everything) if there is not enough data.
     """
-    n = len(scores)
-    P = positives.reshape(n, -1).sum(axis=1)
-    w = crop_weights(P, kind, cap, n_px=positives[0].size)
-    cost = np.divide(w, P, out=np.zeros(n), where=P > 0)  # cost of missing one fire pixel of crop i
-    # scores[positives] lists fire pixels crop by crop, so repeating each crop's cost P_i times lines up.
-    return exact_cutoff(scores[positives], np.repeat(cost, P), w.sum(), alpha)
+    crop_of = np.nonzero(positives)[0]  # scores[positives] lists fire pixels crop by crop, in this order
+    return cutoff_from_pixels(scores[positives], crop_of, len(scores), alpha, kind, cap, positives[0].size)
+
+
+def cutoff_from_pixels(fire_scores, fire_crop, n_crops, alpha, kind="capped", cap=CAP, n_px=1024):
+    """The WISER rule from a flat list of fire pixels: their scores and the crop each belongs to.
+
+    Same answer as wiser_cutoff, but it skips the [n, h, w] arrays, which makes the 1,000 random
+    re-splits of the validity check fast. n_crops counts all calibration crops, fire or not.
+    """
+    P = np.bincount(fire_crop, minlength=n_crops)
+    w = crop_weights(P, kind, cap, n_px=n_px)
+    cost = np.divide(w, P, out=np.zeros(n_crops), where=P > 0)  # cost of missing one fire pixel of crop i
+    return exact_cutoff(fire_scores, cost[fire_crop], w.sum(), alpha)
 
 
 def exact_cutoff(fire_scores, fire_costs, n_eff, alpha):
@@ -47,7 +55,12 @@ def pixel_pooled_cutoff(scores, positives, alpha):
     It misses ceil(alpha * (m + 1)) - 1 of the m fire pixels. It treats pixels as independent,
     so it carries no real guarantee. Kept only as a comparison.
     """
-    s = np.sort(np.asarray(scores[positives], dtype=np.float64))
+    return pooled_quantile(scores[positives], alpha)
+
+
+def pooled_quantile(fire_scores, alpha):
+    """The pixel-pooled rule from a flat list of fire-pixel scores."""
+    s = np.sort(np.asarray(fire_scores, dtype=np.float64))
     k = min(int(np.ceil(alpha * (len(s) + 1))), len(s))
     return float(s[k - 1])
 
