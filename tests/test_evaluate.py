@@ -30,6 +30,9 @@ def fake_outputs(n=360, seed=0):
     roles = np.array(["train"] * 60 + ["validation"] * 60 + ["calibration"] * 120 + ["test"] * 120)
     tiles = pd.DataFrame({"tile_id": np.arange(n), "role": roles, "is_copy": False,
                           "crop_row": rng.integers(0, 33, n), "crop_col": rng.integers(0, 33, n)})
+    from wiser.data import stored_crops
+
+    tiles["fire_tomorrow"] = (stored_crops(labels, tiles) == 1).sum(axis=(1, 2))
     data = evaluate.OUT / "data"
     data.mkdir(parents=True)
     np.save(data / "inputs.npy", inputs)
@@ -93,3 +96,13 @@ def test_resplit_rows_have_intervals(results):
     t = results[results.check == "resplit"]
     assert set(t.model) == {"unet", "trees", "buffer_tile"}
     assert (t.low <= t.value).all() and (t.value <= t.high).all()
+
+
+def test_demo_is_built(results):
+    from wiser import demo
+
+    demo.main()
+    page = demo.DEMO.read_text(encoding="utf-8")
+    assert "const DATA = {" in page and "/*DATA*/" not in page
+    for word in ("evacuat", "safe zone", "guarantees 95", "state of the art", "real-time"):
+        assert word not in page.lower(), word  # the wording rules of docs/evaluation.md
