@@ -154,7 +154,7 @@ All rules use the same U-Net scores and the same calibration crops.
 - Optimiser: AdamW, learning rate 1e-3, weight decay 0.01, cosine schedule.
 - Length: 15 epochs (the learning rate shrinks to zero over them), keeping the epoch that needs the least land for WISER (capped) to keep the 10 % promise on the validation crops (decision 24). Never use calibration data for this. These settings were tuned on validation (decision 23).
 - Inputs: random 32 × 32 crops, in batches of 64–256.
-- Hardware: PyTorch on MPS or CPU.
+- Hardware: PyTorch on a CUDA GPU (the HPRC Grace cluster), MPS or CPU, whichever is available.
 - Seeds: three for the main U-Net if time allows, and at least one.
 - Output: float32 scores for every validation, calibration and test crop. All calibration runs afterwards, on the saved scores.
 
