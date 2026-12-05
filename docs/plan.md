@@ -71,6 +71,8 @@ Never cut:
 | 23 | U-Net training: 15 epochs, learning rate 1e-3, weight decay 0.01, no flips | Best and steadiest validation AP of five settings tried (see [evaluation](evaluation.md), experiment 1) | Chosen on validation (2026-11-15) |
 | 24 | Choose and early-stop models by the land WISER needs to keep the 10 % promise (capped) on the validation crops, not by validation AP | That is what the project cares about; the trees have lower AP but need about 10 points less land than the U-Net | Confirmed by the user (2026-11-15) |
 | 25 | Two main models in experiments 2-4: the gradient-boosted trees and the Tiny U-Net | They win on different things (trees: least land; U-Net: best ranking), and the contrast is a finding | Confirmed by the user (2026-11-15) |
+| 26 | Settings locked before any calibration touches the test crops: main models trees and Tiny U-Net, chosen by land needed (24, 25); α = 5 % and 10 % (20); cap `c` = 32 (9); τ = 10 people/km²; α_pop = α / 2, so 5 % at the headline α = 10 %; crop seed 0; validation carve-out (22); the example-selection rule of [evaluation](evaluation.md), experiment 4 | Required by "Fix before experiment 2" in [evaluation](evaluation.md). Anything changed after this is labelled *exploratory*. | Confirmed by the user (2026-12-05) |
+| 27 | Final runs (all models and seeds, experiments 2-4) run on the TAMU HPRC Grace cluster; laptops stay fine for development | Faster, and every model is retrained from one fresh clone | Confirmed by the user (2026-12-05); changes decision 1 |
 
 ## Open questions
 
@@ -78,7 +80,6 @@ Never cut:
 |---|---|---|
 | For the instructor: the due date; how code and demo are submitted; the AI-tool policy; whether the change of scope from the proposal is acceptable | Plan and grading | Week 1 |
 | Who owns each area? | Accountability | Week 1 |
-| τ and α_pop for the exposure version | They must be fixed on validation data before calibration | Week 2 |
 | Has anyone published per-crop or exposure-aware CRC for wildfire maps since November 2026? | Novelty wording | Week 2 |
 
 ## Risks

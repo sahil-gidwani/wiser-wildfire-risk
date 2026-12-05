@@ -172,6 +172,8 @@ Before the first calibration that touches test data, record these in the decisio
 
 Anything changed after that is labelled *exploratory*.
 
+**Status:** recorded as decision 26 in [plan](plan.md) on 2026-12-05.
+
 ## How to word results
 
 | Avoid | Say instead |
