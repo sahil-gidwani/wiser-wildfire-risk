@@ -133,7 +133,7 @@ def train_network(name, seed, epochs, lr, weight_decay, inputs, labels, tiles, s
 
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
     channels = [INPUTS.index(k) for k in NETWORKS[name]]
     model = TinyUNet(len(channels)).to(device)
     optimiser = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)

@@ -13,7 +13,7 @@ Conventions used across the code:
   all valid fire pixels, only those in populated cells, only new fire, and so on.
 """
 import numpy as np
-from sklearn.metrics import average_precision_score
+from sklearn.metrics import average_precision_score, roc_auc_score
 
 CAP = 32  # a crop's weight in the capped miss rate stops growing at this many fire pixels
 
@@ -68,3 +68,10 @@ def average_precision(scores, labels):
     """Average precision of the scores over all valid pixels."""
     valid = labels >= 0
     return float(average_precision_score(labels[valid] == 1, scores[valid]))
+
+
+def auroc(scores, labels):
+    """Area under the ROC curve over all valid pixels. Only for comparison with the anchor paper:
+    with about 99 % non-fire pixels it looks good for almost any model."""
+    valid = labels >= 0
+    return float(roc_auc_score(labels[valid] == 1, scores[valid]))

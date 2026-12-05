@@ -225,3 +225,6 @@ outputs/
 
 # macOS
 .DS_Store
+
+# Slurm job logs
+logs/

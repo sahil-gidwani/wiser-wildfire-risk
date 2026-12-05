@@ -116,6 +116,32 @@ A teammate who didn't write the rule reviews it.
   - the CRC rules pass the sanity check;
   - the pixel-pooled rule may exceed α, especially with small calibration sets;
   - per-crop control flags much more area than capped at the same α.
+- **Status:** run on 2026-12-05 on the Grace cluster, from a fresh clone, with the settings locked in decision 26 (`outputs/results.csv`, figure `validity.png`). The data step reproduced the week-1 numbers exactly, including persistence at 35.72 % / 27.28 %.
+- **Check 1, random re-splits** (calibration and test crops pooled, 2,586 crops; 1,000 splits per size; seed 0 of the trees, the U-Net and the whole-tile buffer). Average realised miss rate minus its target, in points; the simulation error is at most 0.14 points:
+
+  | Rule (its own miss rate) | 100 crops | 200 | 400 | 800 | 1,293 |
+  |---|---|---|---|---|---|
+  | WISER capped | −1.3 to −1.7 | −0.8 to −0.9 | −0.4 to −0.5 | −0.1 to −0.2 | −0.1 to −0.2 |
+  | Per-crop CRC | −0.5 to −0.9 | −0.4 | −0.2 | −0.0 to −0.1 | −0.1 |
+  | WISER + populated cutoff (populated, per-crop, target α/2) | −2.5 to −3.7 | −1.6 to −2.1 | −0.7 to −0.9 | −0.4 | −0.2 to −0.3 |
+  | WISER pooled | −α (flags everything) | −α | −5 / −7.7 | −4 | −2.4 to −2.5 |
+  | Pixel-pooled (Dayan 2026) | **+0.4 to +1.3** | **+0.1 to +0.6** | +0.1 to +0.3 | +0.1 to +0.2 | +0.0 to +0.1 |
+
+  - Every CRC rule keeps its promise on average, for all three models, both α and every calibration size, so the code passes the sanity check. The populated cutoff's other pixels also stay under α (capped, 8.4–9.9 % at α = 10 %).
+  - The pixel-pooled rule is above its target on average at every size, by up to 1.3 points with 100 calibration crops (U-Net). The excess shrinks as the calibration set grows, as expected from its missing margin and its treating pixels as independent.
+  - WISER pooled is unusable at this data size: a crop counts as its fire pixels / 1,024, so its effective sample is tiny and it flags everything until about 400 crops. This is why the capped rule is the main one.
+- **Check 2, official split** (cutoffs from the calibration half, measured on the test split; then swapped). Realised miss rate on its own definition, and flagged share of the land; mean over 3 seeds for the trees and the U-Net:
+
+  | Rule, α = 10 % | Trees: cal → test | test → cal | U-Net: cal → test | test → cal | Buffer: cal → test | test → cal |
+  |---|---|---|---|---|---|---|
+  | WISER capped | 10.5 %, flags 50 % | 9.2 %, 52 % | 9.2 %, 59 % | 10.6 %, 59 % | 10.3 %, 62 % | 9.0 %, 65 % |
+  | Per-crop CRC | 12.0 %, 54 % | 8.2 %, 58 % | 10.9 %, 62 % | 9.3 %, 66 % | 12.4 %, 73 % | 7.3 %, 79 % |
+  | Pixel-pooled | 8.2 %, 54 % | **12.4 %**, 49 % | 6.7 %, 63 % | **14.7 %**, 54 % | 9.4 %, 52 % | 10.6 %, 51 % |
+
+  - Each direction is a single draw, so a small excess over α can be chance (the bootstrap interval for the trees' capped rate, seed 0, is 9.6–12.3 %). The CRC rules land within about 2.5 points of α in both directions. The pixel-pooled rule shows the largest excess (14.7 % against 10 %), and it flags less land because it has no margin.
+  - Per-crop CRC needs 3–11 more points of land than capped at the same α, as expected.
+  - U-Net seed 2 is the one seed that misses more than α on test (11.8 % capped at α = 10 %, flagging 53 %); seeds 0 and 1 miss 7.8–8.0 % and flag 61–62 %.
+  - At the fixed cutoff 0 every learned model flags under 1 % of the land and misses 94–100 % of fire.
 
 ### 3 · What does it cost? (RQ2)
 
@@ -125,6 +151,22 @@ A teammate who didn't write the rule reviews it.
   - AP for each model;
   - a plot of flagged area against α.
 - **Expect** (from the validation previews): the trees flag the least land, then the U-Net, then the whole-tile buffer; the fire-only U-Net needs clearly more land than the full one.
+- **Result** (test split, WISER capped, cutoffs from the calibration half; mean ± spread over 3 seeds; figure `cost.png`):
+
+  | Model | Test AP | α = 5 %: missed / flagged | α = 10 %: missed / flagged |
+  |---|---|---|---|
+  | Flag everything | — | 0 % / 100 % | 0 % / 100 % |
+  | Persistence | 0.115 | 0 % / 100 % | 0 % / 100 % |
+  | Buffer, window only | 0.222 | 0 % / 100 % | 0 % / 100 % |
+  | Buffer, whole tile (radius 26 km / 21 km) | 0.227 | 5.4 % / 76 % | 10.3 % / 62 % |
+  | Fire-only U-Net | 0.258 ± 0.002 | 3.9 % / 83 % ± 2 | 8.5 % / 68 % ± 1 |
+  | Tiny U-Net | 0.275 ± 0.006 | 5.0 % / 72 % ± 5 | 9.2 % / 59 % ± 5 |
+  | **Gradient-boosted trees** | 0.209 ± 0.017 | 5.1 % / **64 % ± 1** | 10.5 % / **50 % ± 1** |
+
+  - As expected: the trees flag the least land (about 9 points less than the U-Net and 13 less than the whole-tile buffer at α = 10 %), even though the U-Net ranks pixels best (AP 0.275 against 0.209).
+  - The U-Net's land varies more across seeds on test than on validation (53–62 % at α = 10 %), so its gap to the buffer (4 points) is within the seed spread; the trees' lead is not.
+  - Persistence and the window-only buffer have to flag everything up to α = 15 %: a quarter of the crops have tomorrow's fire but none today inside the window.
+  - AUROC is 0.84–0.86 for every model except persistence (0.62), which shows why it is not used to rank them.
 
 ### 4 · Where are the misses, and who is near them? (RQ3)
 
@@ -148,6 +190,29 @@ For each option, report the miss rate in populated pixels, the overall miss rate
 - most misses are new fire 2 km or more from today's fire;
 - the two-cutoff version meets its stricter target while flagging less than "flag every populated pixel".
 
+**Result: where the misses are** (WISER capped, α = 10 %, test split; figure `misses.png`):
+- 40 % of tomorrow's fire is more than 3 km from today's nearest detected fire (on the whole tile), and 96–100 % of the misses are there. Within that band the models miss 16–23 % of fire; within 3 km they miss under 2 %.
+- Continuing fire (burning today and tomorrow) is essentially never missed. All the misses are new fire (8.7–12.5 % of it).
+- The trees miss more of the far fire (23 %) than the U-Net (19 %) or the buffer (16 %), but flag much less land overall: they spend their margin differently.
+- The four example crops follow the rule fixed in advance (figure `examples.png`). Most crops have a small fire with nothing missed, so the "median-miss crop" misses 0 %; the 90th-percentile failure misses 1 of 3 fire pixels.
+
+**Result: exposure** (populated = GPWv4 ≥ 10 people/km²; α_pop = α/2; test split, mean over seeds; figure `exposure.png`):
+
+| α = 10 % | Missed in populated pixels (per-crop) | Missed elsewhere (capped) | Flagged land | Flagged populated land |
+|---|---|---|---|---|
+| Trees: one cutoff | 40.4 % | 8.7 % | 49.7 % | 22.5 % |
+| Trees: two cutoffs | **3.5 %** | 9.6 % | 55.4 % | 81.2 % |
+| Trees: flag every populated pixel | 0 % | 8.7 % | 60.1 % | 100 % |
+| U-Net: one cutoff | 20.0 % | 8.6 % | 58.5 % | 55.2 % |
+| U-Net: two cutoffs | **2.3 %** | 9.0 % | 61.4 % | 83.2 % |
+| U-Net: flag every populated pixel | 0 % | 8.6 % | 64.5 % | 100 % |
+| Buffer: two cutoffs | 7.9 % | 9.4 % | 64.9 % | 77.2 % |
+
+- With one cutoff, populated fire is missed far more often than fire overall: 20–40 % per crop for the learned models (33 % for the buffer). By density class, the trees miss 43 % of fire in 10–100 people/km² cells and 48 % above 100, against 8–9 % in emptier cells; they flag only 9 % of the densest land.
+- The two-cutoff version brings populated misses to 2.3–3.5 % for the learned models (target 5 %) for 3–6 more points of land, about half of what flagging every populated pixel costs (+6–10 points).
+- On single draws it does not always land under α_pop: 7.9 % for the buffer (cal → test) and 6.0–7.6 % for the trees and the U-Net in the swapped direction, with only about 200 crops holding populated fire. On average over re-splits it stays under its target (check 1).
+- At α = 5 % (α_pop = 2.5 %): one cutoff misses 8–21 % of populated fire; two cutoffs 0.5–2.0 %, for 1.4–3 more points of land.
+
 ### 5 · Demo (weeks 4–5)
 
 **Required:** a static HTML gallery of test crops, built by one command from the saved scores and results.
@@ -158,6 +223,8 @@ For each option, report the miss rate in populated pixels, the overall miss rate
 **Optional:** a small local viewer with an α slider.
 
 The wording rules below apply to the demo too.
+
+**Status:** built by `python -m wiser.demo` (`outputs/demo/index.html`, 97 test crops: the 4 examples plus up to 40 of each fire size; only 13 test crops have a large fire). It has the required panels, rules and filters, plus the two-cutoff rule; the α choice is limited to 5 % and 10 %.
 
 ## Fix before experiment 2
 
@@ -171,6 +238,8 @@ Before the first calibration that touches test data, record these in the decisio
 - the example-selection rule.
 
 Anything changed after that is labelled *exploratory*.
+
+**Status:** recorded as decision 26 in [plan](plan.md) on 2026-12-05.
 
 ## How to word results
 

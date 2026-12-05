@@ -2,7 +2,7 @@
 
 The code is meant to stay small: one folder, one module per job, four commands.
 
-`data.py`, `calibrate.py` and `metrics.py` are written and tested. `models.py` and `train.py` have the three baselines (persistence and the two distance buffers) and the Tiny U-Net with its training loop; `evaluate.py` has a first version that measures on validation crops. `train.py` also trains the tree model (`--model trees`, about 13 s). `demo.py` is still to come. A U-Net epoch takes 11–22 s on an M4 laptop's GPU.
+Every module is written and tested. `evaluate.py` runs experiments 2-4 (validity checks 1 and 2, cost, misses, exposure) on the saved scores, `figures.py` draws the figures and `demo.py` builds the gallery. The end-to-end test runs all three on a small fake dataset. A U-Net epoch takes 11–22 s on an M4 laptop's GPU; the final runs go on the Grace cluster (below).
 
 ## Layout
 
@@ -17,8 +17,10 @@ wiser-wildfire-risk/
 │   ├── train.py       # train a model and save its scores
 │   ├── calibrate.py   # the WISER rule and the comparison rules
 │   ├── metrics.py     # miss rates, flagged area, AP
-│   ├── evaluate.py    # the experiments: checks, results table, figures
+│   ├── evaluate.py    # the experiments: checks, results table
+│   ├── figures.py     # the figures, from saved results only
 │   └── demo.py        # the HTML gallery
+├── hprc/              # Slurm scripts for the Grace cluster
 ├── tests/             # tests, run with: python -m pytest
 ├── data/              # raw NDWS download (not in git)
 └── outputs/           # converted data, scores, results, figures, demo (not in git)
@@ -32,12 +34,36 @@ Run these from the repository root, in order:
 |---|---|---|
 | 1. Prepare the data | `python -m wiser.data` | `outputs/data/` |
 | 2. Train a model | `python -m wiser.train --model unet --seed 0` | `outputs/scores/unet_seed0/` |
-| 3. Run the experiments | `python -m wiser.evaluate` | `outputs/results.csv`, `outputs/figures/` |
+| 3. Run the experiments | `python -m wiser.evaluate` | `outputs/results.csv`, `outputs/summary.csv`, `outputs/examples.csv`, `outputs/figures/` |
 | 4. Build the demo | `python -m wiser.demo` | `outputs/demo/index.html` |
 
 - Step 2 runs once for each model and seed. The baselines need no training: `--model persistence`, `--model buffer_window` or `--model buffer_tile`.
 - Steps 3 and 4 only read saved files, so they are quick to re-run.
 - Run the tests with `python -m pytest`.
+
+## Running it on Grace (TAMU HPRC)
+
+All final results are made on the Grace cluster (decision 27), from one fresh clone. Clone under `$SCRATCH`, because home is too small for the data.
+
+```bash
+cd $SCRATCH
+git clone -b experiments https://github.com/sahil-gidwani/wiser-wildfire-risk.git
+cd wiser-wildfire-risk
+bash hprc/setup.sh        # once, on a login node: Python module, .venv, packages, NDWS download
+bash hprc/submit_all.sh   # data -> 6 CPU runs + 6 GPU runs -> experiments, figures, demo
+squeue -u $USER           # logs are in logs/
+```
+
+| Script | What it runs | Resources |
+|---|---|---|
+| `hprc/data.slurm` | `python -m wiser.data` | 4 CPUs, 32 GB |
+| `hprc/train_cpu.slurm` | persistence, both buffers, trees seeds 0-2 (array of 6) | 16 CPUs, 64 GB each |
+| `hprc/train_gpu.slurm` | `unet` and `unet_fire`, seeds 0-2 (array of 6) | 1 A100 each |
+| `hprc/evaluate.slurm` | `wiser.evaluate`, then `wiser.demo` | 24 CPUs, 96 GB |
+
+- If the Python module in `hprc/env.sh` is not available, pick one from `module spider Python` and set `WISER_MODULES`.
+- To rerun only the later steps, use `SKIP_DATA=1 bash hprc/submit_all.sh`, or `sbatch hprc/evaluate.slurm` alone.
+- Copy the results back with `scp -r <netid>@grace.hprc.tamu.edu:/scratch/user/<netid>/wiser-wildfire-risk/outputs/{results.csv,summary.csv,examples.csv,figures,demo} outputs/`.
 
 ## Keeping the code simple
 

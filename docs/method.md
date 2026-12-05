@@ -154,7 +154,7 @@ All rules use the same U-Net scores and the same calibration crops.
 - Optimiser: AdamW, learning rate 1e-3, weight decay 0.01, cosine schedule.
 - Length: 15 epochs (the learning rate shrinks to zero over them), keeping the epoch that needs the least land for WISER (capped) to keep the 10 % promise on the validation crops (decision 24). Never use calibration data for this. These settings were tuned on validation (decision 23).
 - Inputs: random 32 × 32 crops, in batches of 64–256.
-- Hardware: PyTorch on MPS or CPU.
+- Hardware: PyTorch on a CUDA GPU (the HPRC Grace cluster), MPS or CPU, whichever is available.
 - Seeds: three for the main U-Net if time allows, and at least one.
 - Output: float32 scores for every validation, calibration and test crop. All calibration runs afterwards, on the saved scores.
 
@@ -169,7 +169,7 @@ All rules use the same U-Net scores and the same calibration crops.
 
 - **Populated pixel:** population density ≥ τ (start with τ = 10 people/km²). τ is fixed on training data before calibration.
 - **Two cutoffs:**
-  - Populated pixels get their own cutoff, calibrated so that their per-crop miss rate is at most a stricter α_pop (start with α / 2). We use per-crop here because most crops have only a few populated fire pixels.
+  - Populated pixels get their own cutoff, calibrated so that their per-crop miss rate is at most a stricter α_pop = α / 2 (decision 26: 5 % at α = 10 %). We use per-crop here because most crops have only a few populated fire pixels.
   - All other pixels use the main capped rule at α.
 
   Both cutoffs come from the WISER rule, each run on its own pixels. Extra area is spent only where people are.
