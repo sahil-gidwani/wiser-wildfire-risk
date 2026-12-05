@@ -3,7 +3,7 @@ Research on uncertainty-aware wildfire spread prediction, conformal risk control
 
 ## Status
 
-Experiment 1 (data check, tuning, model choice) is done. The code for experiments 2-4, the figures and the demo is written and tested on fake data. Its runs on the TAMU Grace cluster are next ([engineering](docs/engineering.md#running-it-on-grace-tamu-hprc)).
+Experiments 1-4 and the demo are done; the results are in [docs/evaluation.md](docs/evaluation.md). Everything was rerun from a fresh clone on the TAMU Grace cluster ([engineering](docs/engineering.md#running-it-on-grace-tamu-hprc)). The final report is next.
 
 **WISER** picks the cutoff for a next-day wildfire map so that the expected share of missed fire pixels stays below a target. It holds misses in populated pixels to a stricter target. We test it on the NDWS dataset and measure how much of the map it has to flag.
 
