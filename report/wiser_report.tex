@@ -25,7 +25,8 @@
 \usetikzlibrary{positioning,arrows.meta,fit,backgrounds}
 \usepackage{pgfplots}
 \pgfplotsset{compat=1.17}
-\usepackage[hidelinks]{hyperref}
+\usepackage{xurl}
+\usepackage[colorlinks=true, urlcolor=blue, linkcolor=black, citecolor=black]{hyperref}
 
 \newcommand{\alphapop}{\alpha_{\mathrm{pop}}}
 \newcommand{\neff}{n_{\mathrm{eff}}}
@@ -52,7 +53,7 @@ College Station, TX, USA}
 \maketitle
 
 \begin{abstract}
-Next-day wildfire models assign every 1 km pixel a fire score, but turning those scores into a map requires a cutoff, and the usual choices (a probability of 0.5, or the cutoff with the best F1 score) say nothing about how much fire the map will miss. We present WISER (Wildfire Intelligence with Spatial Evaluation and Risk-control), a calibration layer that sits on top of any scoring model and chooses the cutoff with conformal risk control so that the expected share of missed next-day fire pixels stays below a chosen target. WISER treats the image crop, not the pixel, as the exchangeable unit, unifies per-crop, pooled, capped and population-restricted miss rates under one rule with an exact solver, and adds a second, stricter cutoff for populated pixels. On the Next Day Wildfire Spread benchmark, every WISER variant keeps its promise on average over 1,000 random re-splits, whereas a previously published pixel-pooled rule exceeds its target on average at every calibration size. At a 10 percent target, gradient-boosted trees need to flag 50 percent of the land, against 59 percent for a small U-Net and 62 percent for a calibrated distance buffer, even though the U-Net has the higher average precision. A single cutoff misses 20 to 40 percent of fire in populated pixels; the two-cutoff version brings this to 2 to 4 percent for 3 to 6 extra points of flagged land, about half the cost of flagging every populated pixel. Nearly all misses are new fire more than 3 km from the nearest fire detected today.
+Next-day wildfire models assign every 1 km pixel a fire score, but turning those scores into a map requires a cutoff, and the usual choices (a probability of 0.5, or the cutoff with the best F1 score) say nothing about how much fire the map will miss. We present WISER (Wildfire Intelligence with Spatial Evaluation and Risk-control), a calibration layer that sits on top of any scoring model and chooses the cutoff with conformal risk control so that the expected share of missed next-day fire pixels stays below a chosen target. WISER treats the image crop, not the pixel, as the exchangeable unit, unifies per-crop, pooled, capped and population-restricted miss rates under one rule with an exact solver, and adds a second, stricter cutoff for populated pixels. On the Next Day Wildfire Spread benchmark, every WISER variant keeps its promise on average over 1,000 random re-splits, whereas a previously published pixel-pooled rule exceeds its target on average at every calibration size. At a 10 percent target, gradient-boosted trees need to flag 50 percent of the land, against 59 percent for a small U-Net and 62 percent for a calibrated distance buffer, even though the U-Net has the higher average precision. A single cutoff misses 20 to 40 percent of fire in populated pixels; the two-cutoff version brings this to 2 to 4 percent for 3 to 6 extra points of flagged land, about half the cost of flagging every populated pixel. Nearly all misses are new fire more than 3 km from the nearest fire detected today. Code and data pipeline: \url{https://github.com/sahil-gidwani/wiser-wildfire-risk}.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -78,7 +79,7 @@ Machine-learning models for next-day wildfire spread take today's satellite fire
 \item \textbf{An exposure-aware two-cutoff version} that holds misses in populated pixels to a stricter target, compared against the obvious alternative of flagging every populated pixel, with its equity limits stated.
 \item \textbf{A finding about model selection:} the model with the best average precision is not the one that keeps the promise with the least land. Gradient-boosted trees rank worse than a U-Net but flag about 9 points less land.
 \end{enumerate}
-The code reproduces every number from a fresh clone, and a static HTML gallery of 97 test crops shows observed fire, flagged area and misses under each rule.
+The code reproduces every number from a fresh clone, and a static HTML gallery of 97 test crops shows observed fire, flagged area and misses under each rule. Both are available at \url{https://github.com/sahil-gidwani/wiser-wildfire-risk}.
 
 %=====================================================================
 \section{Background and Related Work}
@@ -532,7 +533,7 @@ Five U-Net settings were compared on validation AP (seed 0): 50 epochs, 0.245; 1
 
 \subsection{Reproducing the results}
 
-Four commands rebuild everything from a fresh clone: \texttt{python -m wiser.data} (convert NDWS, draw crops, run data checks), \texttt{python -m wiser.train --model \{persistence, buffer\_window, buffer\_tile, trees, unet, unet\_fire\} --seed k}, \texttt{python -m wiser.evaluate} (experiments 2--4, results table and figures), and \texttt{python -m wiser.demo} (HTML gallery). On Grace, \texttt{bash hprc/submit\_all.sh} chains them as Slurm jobs.
+The repository is at \url{https://github.com/sahil-gidwani/wiser-wildfire-risk}. Four commands rebuild everything from a fresh clone: \texttt{python -m wiser.data} (convert NDWS, draw crops, run data checks), \texttt{python -m wiser.train --model \{persistence, buffer\_window, buffer\_tile, trees, unet, unet\_fire\} --seed k}, \texttt{python -m wiser.evaluate} (experiments 2--4, results table and figures), and \texttt{python -m wiser.demo} (HTML gallery). On Grace, \texttt{bash hprc/submit\_all.sh} chains them as Slurm jobs.
 
 \subsection{Wording rules}
 
